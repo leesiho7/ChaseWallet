@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>온체인 트레이딩 추적 - 실시간 인덱서</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        background: '#0a0a0a',
+                        foreground: '#fafafa',
+                        card: '#141414',
+                        'card-foreground': '#fafafa',
+                        primary: '#3b82f6',
+                        'primary-foreground': '#fafafa',
+                        muted: '#27272a',
+                        'muted-foreground': '#a1a1aa',
+                        border: '#27272a',
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { background-color: #0a0a0a; color: #fafafa; }
+        .toggle-checkbox:checked { background-color: #3b82f6; }
+        .toggle-checkbox:checked + .toggle-label .toggle-dot { transform: translateX(1.25rem); }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+        .animate-pulse { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+        @keyframes slideIn {
+            from { transform: translateY(-16px); opacity: 0; }
+            to   { transform: translateY(0);     opacity: 1; }
+        }
+        .new-trade { animation: slideIn 0.4s ease-out; }
+        .modal { display: none; position: fixed; inset: 0; background-color: rgba(0,0,0,0.55); z-index: 50; align-items: center; justify-content: center; padding: 1rem; }
+        .modal.active { display: flex; }
+        .modal-content { background-color: #141414; border: 1px solid #27272a; border-radius: 0.5rem; max-width: 42rem; width: 100%; max-height: 90vh; overflow-y: auto; }
+    </style>
+</head>
+<body class="min-h-screen p-6">
+<div class="max-w-7xl mx-auto space-y-6">
+
+    <!-- Header -->
+    <div class="flex items-center justify-between mb-8">
+        <div class="flex items-center gap-3">
+            <div class="p-2 bg-blue-600 rounded-lg">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-white">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                </svg>
+            </div>
+            <div>
+                <h1 class="text-3xl font-bold">온체인 트레이딩 추적</h1>
+                <p class="text-gray-400">실시간 블록체인 트랜잭션 모니터링</p>
+            </div>
+        </div>
+        <div class="flex items-center gap-2 px-4 py-2 bg-zinc-900 border border-zinc-800 rounded-lg">
+            <div id="connectionStatus" class="w-2 h-2 bg-red-500 rounded-full"></div>
+            <span id="connectionText" class="text-sm text-gray-400">연결 대기중...</span>
+        </div>
+    </div>
+
+    <!-- Stats Overview -->
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+            <div class="flex items-center justify-between mb-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-gray-400">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                </svg>
+                <span class="text-sm px-2 py-1 rounded bg-green-500/10 text-green-500">DB</span>
+            </div>
+            <div id="trackedWallets" class="text-3xl font-semibold mb-1">-</div>
+            <div class="text-sm text-gray-400">추적 중인 지갑</div>
+        </div>
+        <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+            <div class="flex items-center justify-between mb-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-gray-400">
+                    <polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline>
+                    <polyline points="17 6 23 6 23 12"></polyline>
+                </svg>
+                <span class="text-sm px-2 py-1 rounded bg-blue-500/10 text-blue-400">오늘</span>
+            </div>
+            <div id="totalProfit" class="text-3xl font-semibold mb-1">-</div>
+            <div class="text-sm text-gray-400">오늘 감지 볼륨 (USDC)</div>
+        </div>
+        <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+            <div class="flex items-center justify-between mb-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-gray-400">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <circle cx="12" cy="12" r="6"></circle>
+                    <circle cx="12" cy="12" r="2"></circle>
+                </svg>
+                <span class="text-sm px-2 py-1 rounded bg-green-500/10 text-green-500">실데이터</span>
+            </div>
+            <div id="avgWinRate" class="text-3xl font-semibold mb-1">-</div>
+            <div class="text-sm text-gray-400">평균 승률</div>
+        </div>
+        <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+            <div class="flex items-center justify-between mb-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-gray-400">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                </svg>
+                <span id="todayChange" class="text-sm px-2 py-1 rounded bg-green-500/10 text-green-500">+0</span>
+            </div>
+            <div id="todayTrades" class="text-3xl font-semibold mb-1">-</div>
+            <div class="text-sm text-gray-400">오늘 거래</div>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div class="lg:col-span-2 space-y-6">
+
+            <!-- Top Traders (DB) -->
+            <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+                <h2 class="text-xl font-semibold mb-4">상위 트레이더</h2>
+                <div class="space-y-3" id="traders-list">
+                    <div class="text-center py-6 text-gray-400 text-sm">로딩 중...</div>
+                </div>
+            </div>
+
+            <!-- Real-time Transactions -->
+            <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+                <div class="flex items-center justify-between mb-4">
+                    <h2 class="text-xl font-semibold">실시간 알림</h2>
+                    <div class="flex items-center gap-2">
+                        <div class="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                        <span class="text-sm text-gray-400">Kafka 실시간</span>
+                        <span id="txCount" class="text-xs px-2 py-1 bg-blue-500/10 text-blue-500 rounded ml-2">0개</span>
+                    </div>
+                </div>
+                <div class="space-y-3 max-h-[800px] overflow-y-auto" id="trades-list">
+                    <div class="text-center py-8 text-gray-400">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="mx-auto mb-3 opacity-20">
+                            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                        </svg>
+                        <p class="text-sm">Kafka 메시지를 기다리는 중...</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Right Sidebar -->
+        <div class="space-y-6">
+
+            <!-- Wallet Search -->
+            <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+                <div class="flex items-center gap-2 mb-4">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <path d="m21 21-4.35-4.35"></path>
+                    </svg>
+                    <h2 class="text-xl font-semibold">지갑 주소 검색</h2>
+                </div>
+                <form onsubmit="handleSearch(event)" class="space-y-4">
+                    <div class="relative">
+                        <input type="text" id="searchInput" placeholder="지갑 주소 또는 닉네임 입력 (0x...)"
+                            class="w-full px-4 py-3 pl-10 bg-black border border-zinc-700 rounded-lg text-white focus:ring-2 focus:ring-blue-500 focus:outline-none"/>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-gray-400 absolute left-3 top-3.5">
+                            <circle cx="11" cy="11" r="8"></circle>
+                            <path d="m21 21-4.35-4.35"></path>
+                        </svg>
+                    </div>
+                    <button type="submit" class="w-full px-4 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">주소 조회</button>
+                </form>
+            </div>
+
+            <!-- Target Wallets (DB) -->
+            <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+                <div class="flex items-center gap-2 mb-4">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <circle cx="12" cy="12" r="6"></circle>
+                        <circle cx="12" cy="12" r="2"></circle>
+                    </svg>
+                    <h2 class="text-xl font-semibold">감시 중인 지갑</h2>
+                    <span class="ml-auto text-sm text-gray-400" id="savedWalletsCount">-개</span>
+                </div>
+                <div class="space-y-2 max-h-[320px] overflow-y-auto" id="savedWallets-list">
+                    <div class="text-center py-6 text-gray-400 text-sm">로딩 중...</div>
+                </div>
+            </div>
+
+            <!-- Copy Trade Settings -->
+            <div class="bg-zinc-900 rounded-lg border border-zinc-800 p-6">
+                <div class="flex items-center gap-2 mb-4">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path d="M12 1v6m0 6v6m5.196-15.196l-4.243 4.243M7.757 16.243l-4.243 4.243m12.728 0l-4.243-4.243M7.757 7.757L3.514 3.514"></path>
+                    </svg>
+                    <h2 class="text-xl font-semibold">따라매매 설정</h2>
+                </div>
+                <div class="space-y-4">
+                    <div class="flex items-center justify-between p-4 bg-zinc-800/50 rounded-lg">
+                        <div>
+                            <div class="font-medium mb-1">따라매매 활성화</div>
+                            <div class="text-sm text-gray-400">추적 중인 트레이더의 거래를 모니터링합니다</div>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer">
+                            <input type="checkbox" id="enableToggle" class="sr-only toggle-checkbox" checked onchange="updateToggle(this)">
+                            <div class="w-11 h-6 bg-gray-600 rounded-full toggle-label">
+                                <div class="toggle-dot absolute left-1 top-1 bg-white w-4 h-4 rounded-full transition"></div>
+                            </div>
+                        </label>
+                    </div>
+                    <div class="flex items-center justify-between p-4 bg-zinc-800/50 rounded-lg">
+                        <div>
+                            <div class="font-medium mb-1">자동 거래 실행</div>
+                            <div class="text-sm text-gray-400">조건 충족 시 자동으로 거래를 실행합니다</div>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer">
+                            <input type="checkbox" id="autoTradeToggle" class="sr-only toggle-checkbox" onchange="toggleWarning(this)">
+                            <div class="w-11 h-6 bg-gray-600 rounded-full toggle-label">
+                                <div class="toggle-dot absolute left-1 top-1 bg-white w-4 h-4 rounded-full transition"></div>
+                            </div>
+                        </label>
+                    </div>
+                    <div class="p-4 bg-zinc-800/50 rounded-lg">
+                        <label class="flex items-center gap-2 mb-2">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                            <span>거래당 최대 금액</span>
+                        </label>
+                        <input type="number" value="1000" class="w-full px-3 py-2 bg-zinc-900 border border-zinc-700 rounded-lg text-white" placeholder="1000">
+                        <div class="text-xs text-gray-400 mt-1">한 번의 거래에 사용할 최대 금액을 설정합니다</div>
+                    </div>
+                    <div class="p-4 bg-zinc-800/50 rounded-lg">
+                        <label class="flex items-center gap-2 mb-2">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="5" x2="5" y2="19"></line><circle cx="6.5" cy="6.5" r="2.5"></circle><circle cx="17.5" cy="17.5" r="2.5"></circle></svg>
+                            <span>최소 승률 필터</span>
+                        </label>
+                        <input type="number" value="70" min="0" max="100" class="w-full px-3 py-2 bg-zinc-900 border border-zinc-700 rounded-lg text-white" placeholder="70">
+                        <div class="text-xs text-gray-400 mt-1">이 승률 이상의 트레이더만 자동 추적합니다</div>
+                    </div>
+                    <div id="autoTradeWarning" class="hidden items-start gap-2 p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-yellow-500 flex-shrink-0 mt-0.5"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                        <div class="text-sm">
+                            <div class="font-medium text-yellow-500 mb-1">자동 거래 주의사항</div>
+                            <div class="text-yellow-400">자동 거래는 실제 자금을 사용합니다. 신중하게 설정하세요.</div>
+                        </div>
+                    </div>
+                    <button class="w-full px-4 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">설정 저장</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Wallet Detail Modal -->
+<div id="walletModal" class="modal">
+    <div class="modal-content">
+        <div class="sticky top-0 bg-zinc-900 border-b border-zinc-800 p-6 flex items-center justify-between">
+            <h2 class="text-xl font-semibold">지갑 상세 정보</h2>
+            <button onclick="closeModal()" class="p-2 hover:bg-zinc-800 rounded-lg transition-colors">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+        </div>
+        <div class="p-6 space-y-6">
+            <div>
+                <div class="text-sm text-gray-400 mb-2">지갑 주소</div>
+                <div class="flex items-center gap-2 p-3 bg-zinc-800/50 rounded-lg">
+                    <code id="modalAddress" class="flex-1 text-sm font-mono truncate"></code>
+                    <button onclick="copyAddress()" class="p-2 hover:bg-zinc-800 rounded transition-colors" id="copyBtn">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                    </button>
+                    <a id="polygonscanLink" href="#" target="_blank" rel="noopener noreferrer" class="p-2 hover:bg-zinc-800 rounded transition-colors" title="Polygonscan에서 보기">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+                    </a>
+                </div>
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+                <div class="p-4 bg-zinc-800/30 rounded-lg">
+                    <div class="text-xs text-gray-400 mb-1">닉네임</div>
+                    <div class="text-lg font-semibold" id="modalNickname">-</div>
+                </div>
+                <div class="p-4 bg-zinc-800/30 rounded-lg">
+                    <div class="text-xs text-gray-400 mb-1">승률</div>
+                    <div class="text-lg font-semibold text-green-400" id="modalWinRate">-</div>
+                </div>
+                <div class="p-4 bg-zinc-800/30 rounded-lg">
+                    <div class="text-xs text-gray-400 mb-1">총 감지 건수</div>
+                    <div class="text-lg font-semibold" id="modalTotalTrades">-</div>
+                </div>
+                <div class="p-4 bg-zinc-800/30 rounded-lg">
+                    <div class="text-xs text-gray-400 mb-1">출처</div>
+                    <div class="text-sm text-gray-300" id="modalSource">-</div>
+                </div>
+            </div>
+            <div>
+                <h3 class="font-medium mb-3">최근 감지 내역</h3>
+                <div class="space-y-2 max-h-48 overflow-y-auto" id="modalRecentTrades">
+                    <div class="text-sm text-gray-400 py-2">감지된 거래가 없습니다</div>
+                </div>
+            </div>
+            <div class="flex gap-3">
+                <button onclick="closeModal()" class="flex-1 px-4 py-3 bg-zinc-800 text-white rounded-lg hover:opacity-90 transition-opacity">닫기</button>
+                <a id="polymarketProfileBtn" href="#" target="_blank" class="flex-1 px-4 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-center">Polymarket 프로필</a>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+/*<![CDATA[*/
+// ========================
+// Brand Logos (SVG)
+// ========================
+const POLYMARKET_LOGO = `<svg width="14" height="14" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
+  <circle cx="16" cy="16" r="16" fill="#0033FF"/>
+  <path d="M10 8h8c4.4 0 7 2.8 7 7s-2.6 7-7 7H15v5H10V8zm5 10h3c2 0 3-1.2 3-3s-1-3-3-3h-3v6z" fill="white"/>
+</svg>`;
+
+const POLYGON_LOGO = `<svg width="14" height="14" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
+  <path d="M16 1L30 9v14L16 31 2 23V9L16 1z" fill="#8247E5"/>
+  <path d="M21 14l-5 3-5-3V9l5-3 5 3v5zM11 18l5 3 5-3" stroke="white" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>`;
+
+// ========================
+// Config & State
+// ========================
+// window.location.origin 기반 → localhost든 ngrok이든 자동 대응
+const ORIGIN = window.location.origin;
+const CONFIG = {
+    API_BASE_URL: ORIGIN + '/api',
+    SSE_URL:      ORIGIN + '/api/stream',
+    MAX_TRADES: 50
+};
+
+let trades  = [];
+let wallets = [];
+let currentAddress = null;
+let eventSource     = null;
+let audioCtx        = null;
+
+// ========================
+// Sound Alert
+// ========================
+function playAlertSound() {
+    try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const now = audioCtx.currentTime;
+
+        const play = (freq, start, dur) => {
+            const osc  = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.type           = 'sine';
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.28, start);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+            osc.start(start);
+            osc.stop(start + dur);
+        };
+
+        play(880,  now,        0.22);   // A5  — 첫 번째 음
+        play(1320, now + 0.13, 0.28);   // E6  — 두 번째 음 (띠링)
+    } catch (e) {
+        console.warn('사운드 재생 실패:', e);
+    }
+}
+
+// ========================
+// SSE Connection
+// ========================
+function connectSSE() {
+    if (eventSource) eventSource.close();
+
+    console.log('SSE 연결 시도:', CONFIG.SSE_URL);
+    eventSource = new EventSource(CONFIG.SSE_URL);
+
+    eventSource.onopen = () => updateConnectionStatus(true, 'SSE');
+
+    eventSource.onmessage = (e) => {
+        try {
+            const tx = JSON.parse(e.data);
+            handleNewTransaction(tx);
+        } catch (err) {
+            console.error('SSE 파싱 오류:', err);
+        }
+    };
+
+    eventSource.onerror = () => {
+        updateConnectionStatus(false);
+        // EventSource가 자동으로 재연결 시도함
+    };
+}
+
+// ========================
+// API Calls
+// ========================
+async function loadStats() {
+    try {
+        const res  = await fetch(`${CONFIG.API_BASE_URL}/stats`);
+        const data = await res.json();
+
+        document.getElementById('trackedWallets').textContent = data.trackedWallets ?? 0;
+        document.getElementById('totalProfit').textContent =
+            '$' + (data.todayVolume ?? 0).toLocaleString(undefined, { maximumFractionDigits: 0 });
+        document.getElementById('avgWinRate').textContent  = (data.avgWinRate ?? 0) + '%';
+        document.getElementById('todayTrades').textContent = data.todayTrades ?? 0;
+        document.getElementById('todayChange').textContent = '+' + (data.todayTrades ?? 0);
+        document.getElementById('txCount').textContent     = trades.length + '개';
+    } catch (e) {
+        console.error('통계 로드 실패:', e);
+    }
+}
+
+async function loadWallets() {
+    try {
+        const res = await fetch(`${CONFIG.API_BASE_URL}/wallets`);
+        wallets   = await res.json();
+        document.getElementById('savedWalletsCount').textContent = wallets.length + '개';
+        renderTraders();
+        renderTargetWallets();
+    } catch (e) {
+        console.error('지갑 로드 실패:', e);
+    }
+}
+
+async function loadInitialTransactions() {
+    try {
+        const res = await fetch(`${CONFIG.API_BASE_URL}/recent-transactions`);
+        trades    = await res.json();
+        renderTrades(false);
+    } catch (e) {
+        console.error('초기 트랜잭션 로드 실패:', e);
+    }
+}
+
+// ========================
+// Transaction Handler
+// ========================
+function handleNewTransaction(tx) {
+    trades.unshift(tx);
+    if (trades.length > CONFIG.MAX_TRADES) trades = trades.slice(0, CONFIG.MAX_TRADES);
+    renderTrades(true);
+    loadStats();
+}
+
+// ========================
+// Rendering
+// ========================
+function updateConnectionStatus(connected, type = 'SSE') {
+    const dot  = document.getElementById('connectionStatus');
+    const text = document.getElementById('connectionText');
+    if (connected) {
+        dot.className  = 'w-2 h-2 bg-green-500 rounded-full animate-pulse';
+        text.textContent = type + ' 연결됨';
+        text.className = 'text-sm text-green-500';
+    } else {
+        dot.className  = 'w-2 h-2 bg-yellow-500 rounded-full animate-pulse';
+        text.textContent = '재연결 중...';
+        text.className = 'text-sm text-yellow-500';
+    }
+}
+
+function renderTrades(playSound) {
+    const container = document.getElementById('trades-list');
+    document.getElementById('txCount').textContent = trades.length + '개';
+
+    if (trades.length === 0) {
+        container.innerHTML = `
+            <div class="text-center py-8 text-gray-400">
+                <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="mx-auto mb-3 opacity-20">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                </svg>
+                <p class="text-sm">Kafka 메시지를 기다리는 중...</p>
+            </div>`;
+        return;
+    }
+
+    if (playSound) playAlertSound();
+
+    container.innerHTML = trades.map((trade, i) => {
+        const isNew   = i === 0 && playSound;
+        const polyUrl = `https://polymarket.com/profile/${trade.walletAddress || ''}`;
+        const pgUrl   = `https://polygonscan.com/tx/${trade.txHash || ''}`;
+        const addrUrl = `https://polygonscan.com/address/${trade.walletAddress || ''}`;
+        const time    = trade.receivedAt
+            ? new Date(trade.receivedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+            : '방금';
+        const shortAddr = trade.walletAddress
+            ? trade.walletAddress.substring(0, 6) + '...' + trade.walletAddress.slice(-4)
+            : '';
+        const shortHash = trade.txHash
+            ? trade.txHash.substring(0, 10) + '...'
+            : 'N/A';
+        const amount = (trade.amount || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+        return `
+        <div class="p-4 bg-zinc-800/50 rounded-lg hover:bg-zinc-800 transition-colors ${isNew ? 'new-trade' : ''}">
+            <div class="flex items-start justify-between mb-2">
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="font-medium">${trade.nickname || 'Unknown'}</span>
+                        <span class="text-xs text-gray-500">${time}</span>
+                    </div>
+                    <button onclick="openModal('${trade.walletAddress}')"
+                            class="text-xs font-mono text-gray-400 hover:text-blue-400 transition-colors">
+                        ${shortAddr}
+                    </button>
+                </div>
+                <div class="flex flex-col items-end gap-1 ml-3">
+                    <span class="text-base font-semibold text-green-400">$${amount}</span>
+                    <span class="text-xs text-gray-500">${trade.tokenSymbol || 'USDC'}</span>
+                </div>
+            </div>
+            <div class="flex items-center gap-3 mt-3 pt-3 border-t border-zinc-700 text-xs">
+                <!-- Polygon logo + TX link -->
+                <a href="${pgUrl}" target="_blank" rel="noopener"
+                   class="flex items-center gap-1.5 text-gray-400 hover:text-purple-400 transition-colors"
+                   title="Polygonscan에서 TX 보기">
+                    ${POLYGON_LOGO}
+                    <span class="font-mono">${shortHash}</span>
+                </a>
+                <!-- Polymarket logo + profile link -->
+                <a href="${polyUrl}" target="_blank" rel="noopener"
+                   class="flex items-center gap-1.5 text-gray-400 hover:text-blue-400 transition-colors"
+                   title="Polymarket 프로필">
+                    ${POLYMARKET_LOGO}
+                    <span>프로필</span>
+                </a>
+                <!-- Platform badge -->
+                <div class="ml-auto flex items-center gap-1.5 px-2 py-1 bg-blue-500/10 text-blue-400 rounded">
+                    ${POLYMARKET_LOGO}
+                    <span>${trade.platform || 'Polymarket'}</span>
+                </div>
+            </div>
+        </div>`;
+    }).join('');
+}
+
+function renderTraders() {
+    const container = document.getElementById('traders-list');
+    if (wallets.length === 0) {
+        container.innerHTML = `<div class="text-center py-6 text-gray-400 text-sm">smart_wallet 테이블에 데이터가 없습니다</div>`;
+        return;
+    }
+
+    container.innerHTML = wallets.map((w, i) => `
+        <div class="flex items-center gap-4 p-4 bg-zinc-800/50 rounded-lg hover:bg-zinc-800 transition-colors">
+            <div class="flex items-center justify-center w-8 h-8 rounded-full bg-blue-600 text-white font-medium text-sm">${i + 1}</div>
+            <div class="flex-1 min-w-0">
+                <div class="flex items-center gap-2 mb-0.5">
+                    <span class="font-medium">${w.nickname || 'Unknown'}</span>
+                    <span class="px-1.5 py-0.5 text-xs bg-blue-500/10 text-blue-400 rounded">추적중</span>
+                </div>
+                <button onclick="openModal('${w.address}')"
+                        class="text-xs font-mono text-gray-400 hover:text-blue-400 transition-colors text-left truncate w-full block">
+                    ${w.address}
+                </button>
+            </div>
+            <div class="flex gap-5 items-center">
+                <div class="text-right">
+                    <div class="text-xs text-gray-400">승률</div>
+                    <div class="font-medium text-green-400">${w.winRate != null ? w.winRate.toFixed(1) : '-'}%</div>
+                </div>
+                <div class="text-right">
+                    <div class="text-xs text-gray-400">감지</div>
+                    <div class="font-medium">${w.detectionCount || 0}</div>
+                </div>
+                <div class="flex gap-1">
+                    <a href="https://polymarket.com/profile/${w.address}" target="_blank"
+                       class="p-1.5 hover:bg-zinc-700 rounded transition-colors" title="Polymarket 프로필">
+                        ${POLYMARKET_LOGO}
+                    </a>
+                    <a href="https://polygonscan.com/address/${w.address}" target="_blank"
+                       class="p-1.5 hover:bg-zinc-700 rounded transition-colors" title="Polygonscan">
+                        ${POLYGON_LOGO}
+                    </a>
+                </div>
+            </div>
+        </div>`).join('');
+}
+
+function renderTargetWallets() {
+    const container = document.getElementById('savedWallets-list');
+    if (wallets.length === 0) {
+        container.innerHTML = `
+            <div class="text-center py-6 text-gray-400">
+                <p class="text-sm">DB에 등록된 지갑이 없습니다</p>
+            </div>`;
+        return;
+    }
+
+    container.innerHTML = wallets.map(w => `
+        <div class="p-3 bg-zinc-800/50 rounded-lg hover:bg-zinc-800 transition-colors">
+            <div class="flex items-start justify-between gap-2">
+                <div class="flex-1 min-w-0">
+                    <div class="text-sm font-medium mb-0.5">${w.nickname || 'Unknown'}</div>
+                    <code class="text-xs text-gray-400 block truncate">${w.address}</code>
+                    ${w.source ? `<span class="text-xs text-gray-500">출처: ${w.source}</span>` : ''}
+                </div>
+                <div class="flex items-center gap-1 flex-shrink-0">
+                    <span class="text-xs text-green-400 font-medium">${w.winRate != null ? w.winRate.toFixed(0) + '%' : '-'}</span>
+                    <a href="https://polymarket.com/profile/${w.address}" target="_blank"
+                       class="p-1.5 hover:bg-zinc-700 rounded transition-colors" title="Polymarket">
+                        ${POLYMARKET_LOGO}
+                    </a>
+                    <a href="https://polygonscan.com/address/${w.address}" target="_blank"
+                       class="p-1.5 hover:bg-zinc-700 rounded transition-colors" title="Polygonscan">
+                        ${POLYGON_LOGO}
+                    </a>
+                    <button onclick="openModal('${w.address}')"
+                            class="p-1.5 hover:bg-zinc-700 rounded transition-colors text-gray-400" title="상세 보기">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                            <circle cx="12" cy="12" r="3"></circle>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+        </div>`).join('');
+}
+
+// ========================
+// Modal
+// ========================
+function openModal(address) {
+    currentAddress = address;
+    const wallet   = wallets.find(w => w.address === address);
+
+    document.getElementById('modalAddress').textContent = address;
+    document.getElementById('polygonscanLink').href = `https://polygonscan.com/address/${address}`;
+    document.getElementById('polymarketProfileBtn').href = `https://polymarket.com/profile/${address}`;
+
+    if (wallet) {
+        document.getElementById('modalNickname').textContent   = wallet.nickname || '-';
+        document.getElementById('modalWinRate').textContent    = wallet.winRate != null ? wallet.winRate.toFixed(1) + '%' : '-';
+        document.getElementById('modalTotalTrades').textContent = wallet.detectionCount || 0;
+        document.getElementById('modalSource').textContent     = wallet.source || '-';
+    } else {
+        document.getElementById('modalNickname').textContent   = '-';
+        document.getElementById('modalWinRate').textContent    = '-';
+        document.getElementById('modalTotalTrades').textContent = '-';
+        document.getElementById('modalSource').textContent     = '-';
+    }
+
+    // 이 지갑의 최근 거래 내역
+    const walletTrades = trades.filter(t => t.walletAddress === address).slice(0, 10);
+    const tradeContainer = document.getElementById('modalRecentTrades');
+    if (walletTrades.length === 0) {
+        tradeContainer.innerHTML = `<div class="text-sm text-gray-400 py-2">감지된 거래가 없습니다</div>`;
+    } else {
+        tradeContainer.innerHTML = walletTrades.map(t => {
+            const time   = t.receivedAt ? new Date(t.receivedAt).toLocaleString('ko-KR') : '-';
+            const pgUrl  = `https://polygonscan.com/tx/${t.txHash || ''}`;
+            const amount = (t.amount || 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+            return `
+            <div class="p-3 bg-zinc-800/30 rounded-lg flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2">
+                    ${POLYMARKET_LOGO}
+                    <div>
+                        <div class="text-sm font-medium text-green-400">$${amount} ${t.tokenSymbol || 'USDC'}</div>
+                        <div class="text-xs text-gray-400">${time}</div>
+                    </div>
+                </div>
+                <a href="${pgUrl}" target="_blank" rel="noopener"
+                   class="flex items-center gap-1 text-xs text-gray-400 hover:text-purple-400">
+                    ${POLYGON_LOGO}
+                    <span class="font-mono">${t.txHash ? t.txHash.substring(0, 8) + '...' : 'N/A'}</span>
+                </a>
+            </div>`;
+        }).join('');
+    }
+
+    document.getElementById('walletModal').classList.add('active');
+}
+
+function closeModal() {
+    document.getElementById('walletModal').classList.remove('active');
+    currentAddress = null;
+}
+
+function copyAddress() {
+    const address = document.getElementById('modalAddress').textContent;
+    navigator.clipboard.writeText(address);
+    const btn = document.getElementById('copyBtn');
+    btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-green-500"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+    setTimeout(() => {
+        btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
+    }, 2000);
+}
+
+function handleSearch(e) {
+    e.preventDefault();
+    const input = document.getElementById('searchInput');
+    const query = input.value.trim();
+    if (query) { openModal(query); input.value = ''; }
+}
+
+// ========================
+// Toggle Helpers
+// ========================
+function updateToggle(checkbox) {
+    const label = checkbox.nextElementSibling;
+    checkbox.checked
+        ? (label.classList.remove('bg-gray-600'), label.classList.add('bg-blue-500'))
+        : (label.classList.remove('bg-blue-500'), label.classList.add('bg-gray-600'));
+}
+
+function toggleWarning(checkbox) {
+    updateToggle(checkbox);
+    const w = document.getElementById('autoTradeWarning');
+    checkbox.checked ? (w.classList.remove('hidden'), w.classList.add('flex'))
+                     : (w.classList.add('hidden'),    w.classList.remove('flex'));
+}
+
+// ========================
+// Init
+// ========================
+async function init() {
+    document.querySelectorAll('.toggle-checkbox').forEach(cb => {
+        if (cb.checked) {
+            cb.nextElementSibling.classList.add('bg-blue-500');
+            cb.nextElementSibling.classList.remove('bg-gray-600');
+        }
+    });
+
+    document.getElementById('walletModal').addEventListener('click', function(e) {
+        if (e.target === this) closeModal();
+    });
+
+    // 실 데이터 로드
+    await Promise.all([loadWallets(), loadInitialTransactions()]);
+    await loadStats();
+
+    // SSE 연결 (Kafka → 실시간 push)
+    connectSSE();
+
+    console.log('✅ 온체인 인덱서 초기화 완료');
+}
+
+window.addEventListener('DOMContentLoaded', init);
+window.addEventListener('beforeunload', () => { if (eventSource) eventSource.close(); });
+/*]]>*/
+</script>
+</body>
+</html>
